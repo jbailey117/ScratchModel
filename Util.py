@@ -2,6 +2,7 @@ from typing import TypedDict
 import numpy as np
 import numpy.typing as npt
 from Activations import *
+from Optimizers import *
 
 class Dense:
     def __init__(self, units:int=1, activation:Activation=ReLU()) -> None:
@@ -30,8 +31,9 @@ class _BatchData(TypedDict):
     rng: np.random.Generator
 
 class Model:
-    def __init__(self, layers:list[Dense]) -> None:
+    def __init__(self, layers:list[Dense], optimizer:Optimizer=GradientDescent()) -> None:
         self.layers = layers
+        self.optimizer = optimizer
 
     # important: x and y should be in column major (each column is one example)
     def compile(self, train_x:npt.NDArray[np.float64], train_y:npt.NDArray[np.float64], batch_size:int=0, offset:float=1) -> None:
@@ -39,6 +41,7 @@ class Model:
         for layer in self.layers:
             layer.compile(input_shape, offset)
             input_shape = layer.units
+        self.optimizer.fit(self.layers)
         self.batch_size = batch_size
         if self.batch_size:
             self.batch_data:_BatchData = {
@@ -51,7 +54,8 @@ class Model:
         self.train_y = train_y
 
     def increment_batch(self) -> None:
-        if self.batch_data["idx"] * self.batch_size >= len(self.train_x):
+        self.batch_data["idx"] += 1
+        if self.batch_data["idx"] * self.batch_size >= self.train_x.shape[1]:
             self.batch_data["idx"] = 1
             self.batch_data["rng"].shuffle(self.train_x)
 
@@ -59,7 +63,6 @@ class Model:
         if not self.batch_size:
             return self.train_x
         else:
-            self.batch_data["idx"] += 1
             self.increment_batch()
             return self.train_x[:, self.batch_data["idx"]*(self.batch_size-1):self.batch_data["idx"]*(self.batch_size)]
 
@@ -119,17 +122,19 @@ class Model:
 
     def train(self, learning_rate:float, epochs:int) -> list[np.float64]:
         costs:list[np.float64] = []
-        for i in  range(epochs):
-            data = self.get_input()
-            output, cache = self._forward(data, True)
-            metrics, grads = self._backward(output, cache)
-            cost, accuracy = metrics
-            if not i % max(1, epochs // 10):
-                print(f"{i} Cost: {cost}; Accuracy: {accuracy}")
+        for t in range(1, epochs+1):
+            for _ in range(round(self.train_x.shape[1] / self.batch_size + 0.5 - 1e-7) if self.batch_size else 1):
+                data = self.get_input()
+                output, cache = self._forward(data, True)
+                _, grads = self._backward(output, cache)
+                grads = self.optimizer(grads, t)
+                for l_i in range(len(self.layers)):
+                    self.layers[l_i].update(grads["dw"][l_i] * learning_rate, grads["db"][l_i] * learning_rate)
+            if not t % max(1, epochs // 10):
+                y_hat = self.predict(self.train_x)
+                cost = self.get_cost(y_hat, self.train_y)
+                print(f"{t} Cost: {cost}; Accuracy: {self.get_accuracy(y_hat, self.train_y)}")
                 costs.append(cost)
-            for l_i in range(len(self.layers)):
-                self.layers[l_i].update(grads["dw"][l_i] * learning_rate, grads["db"][l_i] * learning_rate)
-        y_hat, _ = self._forward(self.get_input(), False)
-        Y = self._get_expected()
-        print(f"(Final Metrics) Cost: {self.get_cost(y_hat, Y)}, Accuracy: {self.get_accuracy(y_hat, Y)}")
+        y_hat, _ = self._forward(self.train_x, False)
+        print(f"(Final Metrics) Cost: {self.get_cost(y_hat, self.train_y)}, Accuracy: {self.get_accuracy(y_hat, self.train_y)}")
         return costs
